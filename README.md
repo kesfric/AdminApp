@@ -1,3 +1,97 @@
+# AdminApp do Access+, com umas correções
+
+Oi! Essa aqui é a minha cópia do AdminApp, que é o painel que a gente usa pra cuidar das oportunidades do [Access+](https://www.accessplus.com.br). O original é do time e fica em [accessplus2024/AdminApp](https://github.com/accessplus2024/AdminApp). Essas correções tão só aqui, lá não mudou nada.
+
+Eu só consertei o que já existia, com a ajuda do Claude no código. E aí eu queria explicar direitinho o que não tava funcionando, por que não tava e o que mudou, de um jeito que dá pra entender mesmo sem programar.
+
+## Como o painel funciona, bem por cima
+
+Todo dia às 6h ele entra em alguns sites que postam oportunidades e pega o que tem de novo. Isso que é o tal do scraping. Na segunda ele olha umas contas do Instagram também. Aí uma IA lê a página e preenche as coisas, tipo prazo, custo e nível.
+
+Só que nada vai direto pro site. Fica numa fila, e alguém do time (ou a revisão automática do Claude) aprova ou rejeita.
+
+## O que não tava funcionando e o que mudou
+
+### 1. Rejeitar dava erro
+
+A gente clicava em “Rejeitar” e a oportunidade continuava lá. No dia 23 de dezembro tinha 13 paradas na fila. A revisão automática já tinha decidido tirar 7 delas, e não saiu nenhuma.
+
+**Por quê:** antes de apagar, o painel anota o nome da oportunidade numa tabela do banco, a `discarded_opportunities`. É tipo um caderninho do que a gente já recusou, pra coleta não trazer a mesma coisa de novo. O código tava certo, mas essa tabela não existia no banco de verdade. Então ele ia anotar, não achava o caderninho e parava no meio.
+
+E tinha uma coisa pior: o histórico falava que a oportunidade foi excluída, sendo que ela ainda tava lá.
+
+**O que mudou:**
+
+- O histórico só fala que saiu quando saiu mesmo.
+- Se faltar alguma coisa no banco, aparece um aviso amarelo no painel com o nome do arquivo que precisa rodar. Antes dava um erro em inglês que ninguém entendia.
+- A tela “Em revisão” ganhou o botão “Rejeitar”, porque lá só dava pra editar ou aprovar.
+
+### 2. Ninguém sabia o que a data queria dizer
+
+O prazo era um texto solto. Aí tava escrito “Fevereiro”, e podia ser quando abre, quando fecha ou até o dia da prova. Na OBMEP, por exemplo, é quando abre. Das 250 oportunidades abertas no site, 97 só tinham o mês, 70 já tinham passado e 53 não tinham nada.
+
+**O que mudou:** agora são duas datas, quando abre e quando fecha, e uma pergunta: repete todo ano? Com isso o painel monta a frase sozinho, e ninguém precisa ficar digitando.
+
+| O que a gente sabe | O que aparece no painel |
+| --- | --- |
+| O dia em que fecha | Aberta até 14 de janeiro |
+| O dia em que abre | Abre em 18 de janeiro |
+| Só a data do ano passado, e repete todo ano | Costuma abrir no começo de fevereiro |
+| Nada ainda | Data a conferir |
+
+O “costuma” é uma previsão, não uma promessa, sabe? Por isso a data da última edição fica escrita junto.
+
+O botão “Verificar prazos” só procurava quando fecha, e agora procura quando abre também. E a frase se atualiza todo dia, porque “Abre em 18 de janeiro” não faz sentido nenhum no dia 19.
+
+### 3. “Aprovar” colocava no ar sem conferir
+
+Dava pra publicar com link do Instagram, sem o custo ou com o prazo vencido, e o painel não falava nada.
+
+**O que mudou:** antes de publicar, ele mostra o que falta: link oficial, custo, nível e data. Se você olhou e tá tudo bem, dá pra publicar mesmo assim. A decisão continua sendo da gente.
+
+### 4. A revisão automática travava
+
+Se dava erro logo na primeira oportunidade, a revisão do Claude ficava “Em andamento” pra sempre, sem falar o motivo. A do dia 15 de dezembro tava assim.
+
+**O que mudou:** agora ela fecha como “Falhou” e mostra qual foi o erro.
+
+### 5. Umas coisas menores
+
+- A lista de oportunidades às vezes abria vazia, porque ela não percebia quando o catálogo terminava de carregar.
+- Quando a página dizia “Inscrições: 4 de fevereiro a 16 de março”, o painel podia pegar o primeiro dia como se fosse o prazo.
+- No celular, o botão “Publicar” ficava fora da tela.
+
+## O que falta pra isso funcionar de verdade
+
+O código tá pronto, mas falta rodar dois arquivos no banco. É no Supabase de produção, em SQL Editor, nessa ordem:
+
+1. `supabase/migrations/20261128130000_discarded_opportunities.sql`, que cria o caderninho das rejeitadas. Antes, vale olhar os rascunhos marcados como fora do público, porque depois disso a limpeza das 6h apaga todos.
+2. `supabase/migrations/20261223120000_opportunity_dates.sql`, que cria as duas datas.
+
+Sem eles o painel abre normal, só que com o aviso amarelo.
+
+E tem o site, que é outro repositório e ainda lê o texto antigo do prazo. Então, por enquanto, uma olimpíada que não abriu aparece lá com a frase certa, mas ainda entra no filtro de “abertas”.
+
+## Pra rodar no computador
+
+Precisa do Node 20 (ou mais novo) e do [Bun](https://bun.sh).
+
+```bash
+bun install
+cp .env.example .env   # aí é preencher com as chaves do time
+npm run dev            # abre em http://localhost:5173
+```
+
+Só entra quem tá em “Membros do time”.
+
+Os testes rodam com `bun test`. São 152, e 150 passam. Os 2 que falham já falhavam no original, e tá explicado lá embaixo, em Tests.
+
+Pra ver só o código que mudou, é [essa comparação aqui](https://github.com/accessplus2024/AdminApp/compare/main...kesfric:AdminApp:correcoes).
+
+---
+
+Daqui pra baixo é a documentação técnica do original, em inglês. Eu só atualizei as partes que mudaram.
+
 # Access+ Admin
 
 The admin panel behind [accessplus.com.br](https://accessplus.com.br): a catalog of scholarships, programs, olympiads, competitions and exchanges for **low-income Brazilian students** (high school, gap year and undergraduates).
