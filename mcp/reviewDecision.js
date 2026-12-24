@@ -10,9 +10,14 @@
 //   - não desqualificada pelo Sentinel;
 //   - custo Gratuito / Bolsa / Totalmente Financiado;
 //   - nível preenchido (Ensino Médio, Fundamental, Gap ou Faculdade);
-//   - prazo futuro ou inscrições contínuas;
+//   - inscrição aberta com data para fechar, abertura marcada para o futuro ou
+//     inscrições contínuas (a abertura marcada entrou em 2026-12-23: antes, uma
+//     olimpíada que abre em fevereiro nunca passava em dezembro);
 //   - título e descrição preenchidos.
-import { isRollingDeadline, parseCatalogDeadline } from '../src/lib/deadline.js';
+//
+// O painel usa estas mesmas travas antes de publicar (src/components/PublishCheck.jsx).
+import { parseCatalogDeadline } from '../src/lib/deadline.js';
+import { ehFraseCalculada, lerDatas, situacaoDasDatas } from '../src/lib/opportunityDates.js';
 
 export const ALLOWED_COST = ['Gratuito', 'Bolsa', 'Totalmente Financiado'];
 export const ALLOWED_LEVEL = ['Ensino Médio', 'Fundamental', 'Gap', 'Faculdade'];
@@ -44,13 +49,19 @@ export function approvalChecks(opportunity = {}, today = new Date()) {
   if (!cost.some((c) => ALLOWED_COST.includes(c))) failures.push(`custo "${cost.join(', ') || 'vazio'}" não é Gratuito/Bolsa/Totalmente Financiado`);
   const level = asList(opportunity.level);
   if (!level.some((l) => ALLOWED_LEVEL.includes(l))) failures.push('nível vazio ou fora do público');
-  const deadline = opportunity.deadline;
-  if (!deadline || !String(deadline).trim()) failures.push('sem prazo');
-  else if (!isRollingDeadline(deadline)) {
-    const date = parseCatalogDeadline(deadline);
-    const start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-    if (!date) failures.push(`prazo "${deadline}" não é uma data completa`);
-    else if (date < start) failures.push(`prazo ${deadline} já passou`);
-  }
+  const prazo = problemaDeData(opportunity, today);
+  if (prazo) failures.push(prazo);
   return { ok: failures.length === 0, failures };
+}
+
+function problemaDeData(opportunity, today) {
+  const datas = lerDatas(opportunity);
+  const { estado, detalhe } = situacaoDasDatas(datas, today);
+  if (estado === 'continua' || estado === 'vai_abrir') return null;
+  if (estado === 'aberta') return datas.fecha ? null : 'já abriu, mas falta a data em que fecha';
+  if (estado === 'previsao') return `só tem a data da última edição (${detalhe.replace(/^Na última edição[:,] /, '')}) — confirme a nova`;
+  if (datas.texto && parseCatalogDeadline(datas.texto)) return `prazo ${datas.texto} já passou`;
+  if (datas.fecha || datas.abre) return `a data já passou (${detalhe.replace(/^Na última edição[:,] /, '')})`;
+  if (datas.texto && !ehFraseCalculada(datas.texto)) return `prazo "${datas.texto}" não é uma data completa`;
+  return 'sem prazo';
 }

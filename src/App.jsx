@@ -1,9 +1,9 @@
 import { useState, useEffect } from 'react';
-import { Button, Card, CardBody } from './components';
+import { Button, Card, CardBody, DatabaseNotice, usePublishCheck } from './components';
 import { Ic } from './lib/icons';
 import D from './lib/data';
 import {
-  fetchOpportunities, createOpportunity, updateOpportunity, deleteOpportunity,
+  fetchOpportunities, createOpportunity, updateOpportunity, deleteOpportunity, discardOpportunity,
   formParaLinha, idDoBanco, isSupabaseConfigured,
 } from './lib/opportunities';
 import { enrichApprovedOpportunityNow } from './lib/scraperWeb';
@@ -41,6 +41,8 @@ const SUBS = {
   newsletter:    'Monte edições com o catálogo e mantenha o histórico de cada oportunidade.',
   time:          'Gerencie quem tem acesso ao painel e suas permissões.',
 };
+// Onde o time decide sobre oportunidades: é aqui que uma migration faltando atrapalha.
+const TELAS_COM_AVISO_DO_BANCO = ['dashboard', 'oportunidades', 'revisao', 'sentinel'];
 const VALID_SCREENS = ['dashboard', 'oportunidades', 'revisao', 'sentinel', 'submissoes', 'newsletter', 'time'];
 
 export default function App() {
@@ -72,6 +74,7 @@ export default function App() {
     canManageTeam: !isSupabaseConfigured || role === 'Admin',
   };
 
+  const [conferirPublicacao, dialogoDePublicacao] = usePublishCheck();
   const [active, setActive] = useState(() => {
     const s = localStorage.getItem('ap_admin_screen');
     return VALID_SCREENS.includes(s) ? s : 'dashboard';
@@ -154,6 +157,8 @@ export default function App() {
       return;
     }
     const novoUi = o.status === 'Publicada' ? 'Rascunho' : 'Publicada';
+    // Antes, "Aprovar" e "Publicar" punham no ar sem olhar link nem data.
+    if (novoUi === 'Publicada' && o._raw && !(await conferirPublicacao(o._raw))) return;
     if (isSupabaseConfigured) {
       try {
         // Publicar é uma aprovação humana explícita: se o Sentinel tinha
@@ -206,8 +211,22 @@ export default function App() {
     backToList(); rerender();
   };
 
+  // Rejeitar: sai do painel e fica guardada, para a coleta não trazer de volta.
+  const rejectOpp = async (o, motivo) => {
+    try { await discardOpportunity(idDoBanco(o), motivo || undefined); }
+    catch (e) { alert('Não foi possível rejeitar. ' + e.message); return; }
+    const i = D.opportunities.indexOf(o);
+    if (i >= 0) D.opportunities.splice(i, 1);
+    rerender();
+  };
+
   const saveOpp = async (form, uiStatus) => {
     if (isSupabaseConfigured) {
+      const jaPublicada = route.opp?.status === 'Publicada';
+      if (uiStatus === 'Publicada' && !jaPublicada) {
+        const linha = { ...formParaLinha(form, uiStatus, route.opp?._raw), qualification_status: route.opp?._raw?.qualification_status };
+        if (!(await conferirPublicacao(linha))) return;
+      }
       try {
         if (route.opp) {
           const upd = await updateOpportunity(idDoBanco(route.opp),
@@ -293,7 +312,7 @@ export default function App() {
     else if (route.mode === 'editor')
       screen = <OpportunityEditor opp={route.opp} onCancel={backToList} onSave={saveOpp} onDelete={deleteOpp} onRunSentinel={analyzeOpportunity} perms={perms} />;
     else
-      screen = <Opportunities onOpen={openOpp} onEdit={editOpp} onNew={newOpp} perms={perms} />;
+      screen = <Opportunities opportunities={opportunities} onOpen={openOpp} onEdit={editOpp} onNew={newOpp} perms={perms} />;
   } else if (active === 'revisao') {
     if (route.mode === 'detail')
       screen = <OpportunityDetail opp={route.opp} onBack={backToList} onEdit={(o) => editOpp(o, 'revisao')} onDelete={deleteOpp} onTogglePublish={togglePublish} onRefresh={recarregarOportunidade} perms={perms} />;
@@ -305,11 +324,12 @@ export default function App() {
           onOpen={(o) => openOpp(o, 'revisao')}
           onEdit={(o) => editOpp(o, 'revisao')}
           onApprove={togglePublish}
+          onReject={rejectOpp}
           perms={perms}
         />
       );
   } else if (active === 'sentinel') {
-    screen = <Sentinel perms={perms} opportunities={opportunities} catalogLoading={opportunitiesLoading} onCatalogChanged={reloadOpportunities} />;
+    screen = <Sentinel perms={perms} opportunities={opportunities} catalogLoading={opportunitiesLoading} onCatalogChanged={reloadOpportunities} onCheckPublish={conferirPublicacao} />;
   } else if (active === 'submissoes') {
     screen = <Submissoes perms={perms} />;
   } else if (active === 'newsletter') {
@@ -366,7 +386,9 @@ export default function App() {
         else { setFakeAuth(false); localStorage.setItem('ap_admin_auth', '0'); }
       }}
     >
+      {TELAS_COM_AVISO_DO_BANCO.includes(active) && <DatabaseNotice />}
       {screen}
+      {dialogoDePublicacao}
     </AppShell>
   );
 }

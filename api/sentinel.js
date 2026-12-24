@@ -6,6 +6,7 @@ import { modelProviderConfig } from './_lib/modelProvider.js';
 import { discoveryTitleTokens, discoveryTitleSimilarity, findCatalogMatch } from './_lib/catalogMatch.js';
 import { passaFiltro } from './_lib/scraperFilters.js';
 import { FILTROS } from './_lib/scraperSources.js';
+import { ehFraseCalculada } from '../src/lib/opportunityDates.js';
 
 export const config = { maxDuration: 300 };
 
@@ -2467,6 +2468,9 @@ export function isAcceptableDeadlineOutput(value) {
 
 export function vagueDeadlineChange(value) {
   if (value == null || value === '' || isAcceptableDeadlineOutput(value)) return null;
+  // "Costuma abrir no começo de fevereiro" é a frase calculada a partir das
+  // datas, não um prazo vago: propor apagá-la tiraria a previsão do estudante.
+  if (ehFraseCalculada(value)) return null;
   return { before: value, after: null };
 }
 
@@ -2610,7 +2614,9 @@ export function expiredStatusChange(deadline, currentStatus, today = new Date())
 const DEADLINE_EVIDENCE_PATTERN = /\b(?:application\s+deadline|(?:is|are)\s+(?:also\s+)?(?:our|the|your)\s+(?:application\s+)?deadline|before\s+the\s+[^.!?;]{0,40}?\bdeadline|deadline\s+(?:is\s+)?(?:on\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?|(?:applications?|pitch(?:es)?|entries|entry|essays?|submissions?|projects?|videos?)\b[^.!?;]{0,60}?\b(?:are|is)\s+due\b|submit\s+(?:your|the|an?)\s+(?:\w+\s+){0,2}by|submissions?\s+deadline|deadline\s+(?:for\s+)?(?:applications?|registration|submissions?)|deadline\s*:\s*|prazo\s*:\s*|applications?\s+(?:close|closes|due)|registration\s+(?:close|closes|ends|deadline)|submissions?\s+(?:close|closes|due)|(?:submissions?|applications?)\s+(?:portal|window|period)\s+(?:close|closes|ends)|(?:applications?|registration|submissions?)\s+(?:[\w.-]+\s+){0,4}open\s+(?:through|until)|regist(?:er|ration)\b[^.!?;]{0,120}?\buntil|(?:contest|competition|challenge|applications?|submissions?|registration|entries)\b[^.!?;]{0,60}?\bwill\s+close\s+on|submit(?:ted)?\s+by|submit\s+between\s+\w+\s+\d{1,2}\s+and|register\s+by|due\s+(?:by|on)|(?:periodo\s+(?:para|de)\s+)?inscri(?:cao|coes).{0,90}(?:ate|encerra|encerram|termina|terminam|prazo|periodo|de\s+\d{1,4})|prazo.{0,30}inscri(?:cao|coes)|(?:encerramento|termino)\s+das\s+inscricoes|data\s+limite.{0,30}(?:inscri|candidat|projeto)|formularios?.{0,50}(?:submetid|enviad).{0,20}ate)\b/;
 const ROLLING_EVIDENCE_PATTERN = /\b(?:rolling|open\s+year[- ]round|accepted\s+throughout|inscricoes\s+continuas|fluxo\s+continuo)\b/;
 const REGISTRATION_RANGE_PATTERN = /\binscri(?:cao|coes)\b[^.!?;]{0,35}?(\d{1,2})[\/.\-](\d{1,2})(?:[\/.\-](20\d{2}))?\s*(?:a|ate|ao|[-\u2013\u2014])\s*(\d{1,2})[\/.\-](\d{1,2})(?:[\/.\-](20\d{2}))?/g;
-const REGISTRATION_WRITTEN_RANGE_PATTERN = new RegExp(`\\b(?:periodo\\s+(?:para|de)\\s+)?inscri(?:cao|coes)\\b[^.!?;]{0,140}?\\bde\\s+(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:de\\s+)?(${MONTH_PATTERN})\\s*(?:de|,)?\\s*(20\\d{2})?\\s*(?:a|ate|ao|[-\\u2013\\u2014])\\s*(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:de\\s+)?(${MONTH_PATTERN})\\s*(?:de|,)?\\s*(20\\d{2})?\\b`, 'g');
+// O "de" antes da primeira data é opcional (2026-12-23): em "Inscrições: 4 de
+// fevereiro a 16 de março de 2027", sem ele, o dia em que ABRE virava o prazo.
+const REGISTRATION_WRITTEN_RANGE_PATTERN = new RegExp(`\\b(?:periodo\\s+(?:para|de)\\s+)?inscri(?:cao|coes)\\b[^.!?;]{0,140}?\\b(?:de\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:de\\s+)?(${MONTH_PATTERN})\\s*(?:de|,)?\\s*(20\\d{2})?\\s*(?:a|ate|ao|[-\\u2013\\u2014])\\s*(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:de\\s+)?(${MONTH_PATTERN})\\s*(?:de|,)?\\s*(20\\d{2})?\\b`, 'g');
 const REVERSED_REGISTRATION_RANGE_PATTERN = /(\d{1,2})[\/.\-](\d{1,2})(?:[\/.\-](20\d{2}))?\s*(?:a|ate|ao|[-\u2013\u2014])\s*(\d{1,2})[\/.\-](\d{1,2})(?:[\/.\-](20\d{2}))?[^.!?;]{0,180}\b(?:periodo[^.!?;]{0,120})?inscri(?:cao|coes)\b/g;
 const DATE_BEFORE_DEADLINE_LABEL_PATTERN = /(\d{1,2})[\/.\-](\d{1,2})(?:[\/.\-](20\d{2}))?\s*(?:[-\u2013\u2014:]\s*)?(?:(?:termino|encerramento|fim|prazo final)[^.!?;]{0,55}inscri(?:cao|coes)|(?:application|registration)\s+deadline)\b/g;
 // "já acabaram"/"encerraram"/"have ended" também (caso real, 2026-11-28:

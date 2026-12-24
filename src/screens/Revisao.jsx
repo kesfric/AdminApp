@@ -1,13 +1,18 @@
 import { useState } from 'react';
-import { Card, Badge, Button, Input } from '../components';
+import { Card, Badge, Button, Dialog, Field, Input, PublishFailures } from '../components';
+import { approvalChecks } from '../../mcp/reviewDecision.js';
 import { Ic } from '../lib/icons';
 import D from '../lib/data';
 
 // Página dedicada: lista TODAS as oportunidades com status "Em revisão", pra
-// quem faz a revisão aprovar (ou abrir o detalhe/editar antes de aprovar).
-export default function Revisao({ onOpen, onEdit, onApprove, perms = {} }) {
+// quem faz a revisão aprovar, rejeitar ou corrigir antes de aprovar. Cada
+// cartão já diz o que falta para poder publicar.
+export default function Revisao({ onOpen, onEdit, onApprove, onReject, perms = {} }) {
   const [q, setQ] = useState('');
   const [aprovando, setAprovando] = useState(null);
+  const [rejeitar, setRejeitar] = useState(null);   // oportunidade a rejeitar (confirmação)
+  const [motivo, setMotivo] = useState('');
+  const [rejeitando, setRejeitando] = useState(false);
 
   const todas = D.opportunities.filter((o) => o.status === 'Em revisão');
   const rows = q
@@ -19,6 +24,11 @@ export default function Revisao({ onOpen, onEdit, onApprove, perms = {} }) {
     setAprovando(o.id);
     try { await onApprove(o); }
     finally { setAprovando(null); }
+  };
+  const confirmarRejeicao = async () => {
+    setRejeitando(true);
+    try { await onReject?.(rejeitar, motivo.trim()); }
+    finally { setRejeitando(false); setRejeitar(null); setMotivo(''); }
   };
 
   return (
@@ -44,19 +54,23 @@ export default function Revisao({ onOpen, onEdit, onApprove, perms = {} }) {
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                   <Badge variant={D.tipoVariant[o.tipo] || 'neutral'}>{o.tipo}</Badge>
-                  <Badge variant={D.custoVariant[o.custo] || 'neutral'}>{o.custo}</Badge>
+                  {o.custo && <Badge variant={D.custoVariant[o.custo] || 'neutral'}>{o.custo}</Badge>}
                   {o.nivel.map((n) => <Badge key={n} variant="neutral">{n}</Badge>)}
                   {o.qualificacao === 'pending' && o.motivoQualificacao && <Badge variant="warning">Elegibilidade incerta</Badge>}
                 </div>
+                <OQueFalta linha={o._raw} />
               </div>
-              <div className="opp-row-actions" style={{ flex: 'none', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 10, width: 168 }}>
+              <div className="opp-row-actions" style={{ flex: 'none', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 10, minWidth: 168 }}>
                 <Badge variant={D.statusVariant[o.status]} dot>{o.status}</Badge>
-                {o.prazo && (
-                  <div style={{ fontSize: 12.5, color: 'var(--muted-foreground)', display: 'flex', alignItems: 'center', gap: 5 }}>
-                    {Ic('calendar', 'ico-xs')} {o.prazo}
+                {(o.situacao?.frase || o.prazo) && (
+                  <div style={{ fontSize: 12.5, color: 'var(--muted-foreground)', display: 'flex', alignItems: 'center', gap: 5, textAlign: 'right' }}>
+                    {Ic('calendar', 'ico-xs')} {o.situacao?.frase || o.prazo}
                   </div>
                 )}
-                <div style={{ display: 'flex', gap: 6 }} onClick={(e) => e.stopPropagation()}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }} onClick={(e) => e.stopPropagation()}>
+                  {perms.canWrite && onReject && (
+                    <Button variant="ghost" size="sm" onClick={() => setRejeitar(o)}>Rejeitar</Button>
+                  )}
                   {perms.canWrite && (
                     <Button variant="outline" size="sm" onClick={() => onEdit && onEdit(o)} iconLeft={Ic('pencil', 'ico-xs')}>Editar</Button>
                   )}
@@ -81,6 +95,30 @@ export default function Revisao({ onOpen, onEdit, onApprove, perms = {} }) {
           </Card>
         )}
       </div>
+
+      <Dialog open={Boolean(rejeitar)} onClose={() => setRejeitar(null)}
+        title="Rejeitar oportunidade?" description={rejeitar?.titulo}
+        footer={<>
+          <Button variant="ghost" onClick={() => setRejeitar(null)} disabled={rejeitando}>Cancelar</Button>
+          <Button variant="destructive" onClick={confirmarRejeicao} disabled={rejeitando}>{rejeitando ? 'Rejeitando…' : 'Rejeitar'}</Button>
+        </>}>
+        <p style={{ fontSize: 13.5, lineHeight: 1.5, margin: '0 0 14px' }}>Ela sai do painel. O título e o link ficam guardados, para a coleta não trazer de volta.</p>
+        <Field label="Motivo (opcional)" htmlFor="rev-motivo">
+          <Input id="rev-motivo" value={motivo} onChange={(e) => setMotivo(e.target.value)} placeholder="Ex.: só aceita quem mora em Gana" />
+        </Field>
+      </Dialog>
+    </div>
+  );
+}
+
+function OQueFalta({ linha }) {
+  if (!linha) return null;
+  const { failures } = approvalChecks(linha);
+  if (!failures.length) return null;
+  return (
+    <div className="review-failures">
+      <strong>Falta conferir</strong>
+      <PublishFailures failures={failures} />
     </div>
   );
 }

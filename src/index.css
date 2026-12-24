@@ -805,3 +805,20 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
 /* Verificação anual de prazos (Sentinel → Revisar catálogo) */
 .deadline-report { margin: 12px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.5; }
 .deadline-report li + li { margin-top: 4px; }
+
+/* Datas de abertura e fechamento (editor e detalhe) */
+.prazo-previa { display: flex; flex-direction: column; gap: 3px; padding: 14px 16px; background: var(--neutral-50); border-radius: var(--radius-md); }
+.prazo-previa span, .prazo-previa small { color: var(--muted-foreground); font-size: 12.5px; }
+.prazo-previa strong { color: var(--ink); font-size: 15px; }
+.prazo-detalhe { display: block; margin-top: 2px; color: var(--muted-foreground); font-size: 12px; font-weight: 500; }
+
+/* O que falta antes de publicar, e o que falta rodar no banco */
+.publish-failures { margin: 0; padding-left: 18px; font-size: 13.5px; line-height: 1.5; }
+.publish-failures li + li { margin-top: 4px; }
+.review-failures { margin-top: 12px; color: #8a5a06; }
+.review-failures strong { font-size: 12.5px; }
+.review-failures .publish-failures { font-size: 12.5px; }
+.database-notice { margin-bottom: 16px; }
+.database-notice ul { margin: 8px 0; padding-left: 18px; }
+.database-notice li + li { margin-top: 6px; }
+.database-notice code { font-size: 12px; overflow-wrap: anywhere; }

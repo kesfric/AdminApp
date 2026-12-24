@@ -78,6 +78,9 @@ const {
 } = await import('../src/lib/newsletterRecords.js');
 const { buildNewsletterHtml } = await import('../src/lib/newsletterHtml.js');
 const { parseCatalogDeadline } = await import('../src/lib/deadline.js');
+const { colunasDoSite, dataParaIso, lerDatas } = await import('../src/lib/opportunityDates.js');
+const { descartarOportunidade } = await import('../src/lib/discard.js');
+const { faltaNoBanco, MIGRACAO_DATAS } = await import('../src/lib/databaseCheck.js');
 const { approvalChecks, isOfficialLink } = await import('./reviewDecision.js');
 const { enriquecerAutomaticamente } = await import('../api/_lib/enrichment.js');
 
@@ -982,8 +985,36 @@ async function claudeReviewRun(supabase, user) {
   const today = new Date().toISOString().slice(0, 10);
   if (dailyReviewRun?.day === today) return dailyReviewRun;
   const run = await createRun(supabase, user, 'claude_review', 0, { day: today, client: 'mcp' });
-  dailyReviewRun = { day: today, id: run.id, processed: 0, approved: 0, rejected: 0 };
+  dailyReviewRun = { day: today, id: run.id, processed: 0, approved: 0, rejected: 0, failed: 0, error: null };
   return dailyReviewRun;
+}
+
+// Atualiza a execução do dia depois de cada decisão, dando certo ou não. Antes
+// ela só era fechada quando dava certo: um erro na primeira rejeição deixava a
+// execução "Em andamento" para sempre, sem dizer o motivo (caso real: 15/12/2026).
+async function recordDecision(supabase, run, outcome, error = null) {
+  run.processed += 1;
+  run[outcome] += 1;
+  if (error) run.error = String(error.message || error).slice(0, 2000);
+  await updateRun(supabase, run.id, {
+    status: run.failed === 0 ? 'completed' : run.failed === run.processed ? 'failed' : 'partial',
+    requested_count: run.processed, processed_count: run.processed,
+    succeeded_count: run.processed - run.failed, failed_count: run.failed,
+    error: run.error, completed_at: new Date().toISOString(),
+    metadata: { day: run.day, client: 'mcp', approved: run.approved, rejected: run.rejected, failed: run.failed },
+  });
+}
+
+// Confere uma citação na página oficial e devolve a data que ela comprova.
+async function confirmedDate(link, value, quote, field) {
+  if (!quote) throw new Error(`Para informar ${field}, envie também ${field}_quote (frase literal da página oficial).`);
+  let page;
+  try { page = await fetchPageText(link, { maxChars: 40_000 }); }
+  catch (error) { throw new Error(`Não consegui abrir o link oficial para conferir ${field}: ${error.message}`); }
+  if (!comparableEvidenceText(page.text).includes(comparableEvidenceText(quote))) {
+    throw new Error(`A citação de ${field} não aparece literalmente no link oficial. Nada foi alterado.`);
+  }
+  return { value: normalizeDeadlineOutput(value) || value, evidence: { quote, source_url: page.url } };
 }
 
 const clip = (value, max) => {
@@ -997,15 +1028,16 @@ server.registerTool('list_review_queue', {
   inputSchema: { limit: z.number().int().min(1).max(50).default(15) },
 }, safe(async ({ limit }) => {
   const { supabase } = await session();
+  // '*' de propósito: traz as colunas de data quando elas já existem no banco.
   const { data, error } = await supabase.from('opportunities')
-    .select('id, title, description, link, deadline, cost, level, audience, location, type, language, eligibility, qualification_status, qualification_reason, created_at')
+    .select('*')
     .eq('status', 'Revisar').order('created_at', { ascending: true }).limit(limit);
   if (error) throw error;
   const { count } = await supabase.from('opportunities').select('id', { count: 'exact', head: true }).eq('status', 'Revisar');
   return text({
     total_em_revisar: count ?? data.length,
     itens: data.map((row) => ({
-      id: row.id, title: row.title, link: row.link, deadline: row.deadline, cost: row.cost, level: row.level,
+      id: row.id, title: row.title, link: row.link, deadline: row.deadline, opens_at: row.opens_at ?? null, cost: row.cost, level: row.level,
       audience: row.audience, location: clip(row.location, 120), type: row.type, language: row.language,
       description: clip(row.description, 400), eligibility: clip(row.eligibility, 400),
       qualification: row.qualification_status, qualification_reason: clip(row.qualification_reason, 200),
@@ -1018,7 +1050,7 @@ server.registerTool('decide_opportunity', {
   title: 'Decidir item da fila Revisar',
   description: [
     'Aprova, rejeita ou deixa para um humano uma oportunidade em "Revisar".',
-    'approve: só funciona se TODAS as travas passarem (link oficial, não desqualificada, custo Gratuito/Bolsa/Totalmente Financiado, nível preenchido, prazo futuro ou contínuo). Você pode corrigir o link (official_link) e/ou o prazo (deadline + deadline_quote) na mesma chamada: o servidor abre o link oficial e só aceita o prazo se a citação existir literalmente na página. Aprovar dispara o enriquecimento automático de links.',
+    'approve: só funciona se TODAS as travas passarem (link oficial, não desqualificada, custo Gratuito/Bolsa/Totalmente Financiado, nível preenchido, prazo futuro ou contínuo, ou abertura marcada para o futuro). Você pode corrigir o link (official_link), o prazo (deadline + deadline_quote) e/ou a abertura (opens + opens_quote) na mesma chamada: o servidor abre o link oficial e só aceita a data se a citação existir literalmente na página. Aprovar dispara o enriquecimento automático de links.',
     'reject: para itens claramente fora do público (pós-graduação/profissional, só para outro país, pago sem bolsa, youth summit/fórum, organização em vez de pessoa). A oportunidade é EXCLUÍDA do catálogo (título e link ficam guardados para a coleta não trazê-la de novo). Exige reason em português.',
     'skip: na dúvida — o item fica em Revisar para um humano. Exige reason.',
   ].join(' '),
@@ -1029,84 +1061,89 @@ server.registerTool('decide_opportunity', {
     official_link: z.string().url().optional().describe('Link oficial correto, se o atual for Instagram/agregador'),
     deadline: z.string().optional().describe('Prazo no formato "D de mês de YYYY" ou "Inscrições contínuas"'),
     deadline_quote: z.string().optional().describe('Frase copiada LITERALMENTE da página oficial que comprova o prazo'),
+    opens: z.string().optional().describe('Dia em que as inscrições abrem, no formato "D de mês de YYYY". Use quando ainda não abriu'),
+    opens_quote: z.string().optional().describe('Frase copiada LITERALMENTE da página oficial que comprova a abertura'),
   },
-}, safe(async ({ id, decision, reason, official_link: officialLink, deadline, deadline_quote: deadlineQuote }) => {
+}, safe(async ({ id, decision, reason, official_link: officialLink, deadline, deadline_quote: deadlineQuote, opens, opens_quote: opensQuote }) => {
   const { supabase, user } = await session();
   const opportunity = await loadOpportunity(supabase, id);
   if (opportunity.status !== 'Revisar') throw new Error(`A oportunidade ${id} está em "${opportunity.status}", não em "Revisar".`);
   if (decision === 'skip') return text({ id, decision: 'skip', message: 'Fica em Revisar para um humano.', reason });
 
-  const run = await claudeReviewRun(supabase, user);
-  const original = { status: opportunity.status, link: opportunity.link, deadline: opportunity.deadline, inscricoes: opportunity.inscricoes ?? null, qualification_status: opportunity.qualification_status };
+  const original = { title: opportunity.title, status: opportunity.status, link: opportunity.link, deadline: opportunity.deadline, inscricoes: opportunity.inscricoes ?? null, qualification_status: opportunity.qualification_status };
   const now = new Date().toISOString();
-  let patch;
   const evidence = {};
 
   if (decision === 'reject') {
-    // Fora do público: registra a decisão, guarda título/link em
-    // discarded_opportunities (impede a coleta de trazer de novo) e apaga a
-    // linha do catálogo — mesma regra do botão Descartar do painel.
+    // Fora do público: guarda título/link em discarded_opportunities (impede a
+    // coleta de trazer de novo) e apaga a linha do catálogo — mesma regra do
+    // botão Rejeitar do painel. Só DEPOIS registra a decisão: antes o registro
+    // vinha primeiro, e o histórico dizia "excluída" para o que continuava lá.
+    const run = await claudeReviewRun(supabase, user);
+    try {
+      await descartarOportunidade(supabase, { opportunity, reason, source: 'claude', nota: `Descartada pela revisão diária: ${reason}` });
+    } catch (error) {
+      await recordDecision(supabase, run, 'failed', error).catch(() => {});
+      throw error;
+    }
     await supabase.from('sentinel_research_proposals').insert({
-      run_id: run.id, opportunity_id: id, status: 'rejected', source_url: opportunity.link,
+      run_id: run.id, opportunity_id: null, status: 'rejected', source_url: opportunity.link,
       original, proposed: { ...original, status: '(excluída)' }, changes: { status: { before: original.status, after: '(excluída)' } },
       evidence, approved_fields: [], reviewed_by: user.id, reviewed_at: now,
       notes: `Revisão diária do Claude (rejeitada e excluída do catálogo): ${reason}`,
     });
-    const { error: logError } = await supabase.from('discarded_opportunities')
-      .insert({ opportunity_id: id, title: opportunity.title || '(sem título)', link: opportunity.link || null, reason, source: 'claude' });
-    if (logError) throw logError;
-    await supabase.from('sentinel_posts').update({ status: 'rejected', error: `Descartada pela revisão diária: ${reason}` }).eq('opportunity_id', id);
-    const { error: deleteError } = await supabase.from('opportunities').delete().eq('id', id);
-    if (deleteError) throw deleteError;
-    run.processed += 1;
-    run.rejected += 1;
-    await updateRun(supabase, run.id, { status: 'completed', requested_count: run.processed, processed_count: run.processed, succeeded_count: run.processed, completed_at: now, metadata: { day: run.day, client: 'mcp', approved: run.approved, rejected: run.rejected } });
+    await recordDecision(supabase, run, 'rejected');
     return text({ id, decision, applied: true, deleted: true, title: opportunity.title, reason });
-  } else {
-    const candidate = { ...opportunity };
-    if (officialLink) {
-      if (!isOfficialLink(officialLink)) throw new Error('official_link também não é oficial (Instagram/agregador).');
-      candidate.link = officialLink;
-    }
-    if (deadline) {
-      if (!deadlineQuote) throw new Error('Para mudar o prazo, envie deadline_quote (frase literal da página oficial).');
-      let page;
-      try { page = await fetchPageText(candidate.link, { maxChars: 40_000 }); }
-      catch (error) { throw new Error(`Não consegui abrir o link oficial para conferir o prazo: ${error.message}`); }
-      if (!comparableEvidenceText(page.text).includes(comparableEvidenceText(deadlineQuote))) {
-        throw new Error('A citação do prazo não aparece literalmente no link oficial. Nada foi alterado.');
-      }
-      candidate.deadline = /contínu|continu|rolling/i.test(deadline) ? 'Inscrições contínuas' : (normalizeDeadlineOutput(deadline) || deadline);
-      evidence.deadline = { quote: deadlineQuote, source_url: page.url, kind: 'application_deadline' };
-    }
-    const checks = approvalChecks(candidate);
-    if (!checks.ok) {
-      return text({ id, decision: 'approve', applied: false, message: 'Aprovação recusada pelas travas; o item continua em Revisar.', travas: checks.failures });
-    }
-    patch = { status: 'Aprovada', inscricoes: 'Aberta' };
-    if (candidate.link !== opportunity.link) patch.link = candidate.link;
-    if (candidate.deadline !== opportunity.deadline) patch.deadline = candidate.deadline;
   }
 
+  const candidate = { ...opportunity };
+  if (officialLink) {
+    if (!isOfficialLink(officialLink)) throw new Error('official_link também não é oficial (Instagram/agregador).');
+    candidate.link = officialLink;
+  }
+  if (deadline) {
+    const confirmed = await confirmedDate(candidate.link, deadline, deadlineQuote, 'deadline');
+    candidate.deadline = /contínu|continu|rolling/i.test(deadline) ? 'Inscrições contínuas' : confirmed.value;
+    evidence.deadline = { ...confirmed.evidence, kind: 'application_deadline' };
+  }
+  if (opens) {
+    const confirmed = await confirmedDate(candidate.link, opens, opensQuote, 'opens');
+    candidate.opens_at = dataParaIso(parseCatalogDeadline(confirmed.value));
+    if (!candidate.opens_at) throw new Error('opens precisa ser uma data completa, no formato "D de mês de YYYY".');
+    evidence.opens_at = { ...confirmed.evidence, kind: 'application_opening' };
+  }
+  const checks = approvalChecks(candidate);
+  if (!checks.ok) {
+    return text({ id, decision: 'approve', applied: false, message: 'Aprovação recusada pelas travas; o item continua em Revisar.', travas: checks.failures });
+  }
+  const patch = { status: 'Aprovada', inscricoes: 'Aberta' };
+  if (candidate.link !== opportunity.link) patch.link = candidate.link;
+  if (candidate.opens_at) {
+    // Com abertura, as duas datas vão para as colunas e o texto do site é calculado.
+    const datas = lerDatas(candidate);
+    Object.assign(patch, { opens_at: dataParaIso(datas.abre), closes_at: dataParaIso(datas.fecha) }, colunasDoSite(datas));
+  } else if (candidate.deadline !== opportunity.deadline) patch.deadline = candidate.deadline;
+
+  const run = await claudeReviewRun(supabase, user);
   const { error: updateError } = await supabase.from('opportunities').update(patch).eq('id', id);
-  if (updateError) throw updateError;
+  if (updateError) {
+    const problem = faltaNoBanco(updateError) ? new Error(`Falta rodar ${MIGRACAO_DATAS} no Supabase para guardar a data de abertura. Nada foi alterado.`) : updateError;
+    await recordDecision(supabase, run, 'failed', problem).catch(() => {});
+    throw problem;
+  }
   const changes = Object.fromEntries(Object.entries(patch).map(([field, after]) => [field, { before: original[field] ?? opportunity[field] ?? null, after }]));
   await supabase.from('sentinel_research_proposals').insert({
-    run_id: run.id, opportunity_id: id, status: decision === 'approve' ? 'approved' : 'rejected', source_url: patch.link || opportunity.link,
-    original, proposed: { ...original, ...patch }, changes, evidence, approved_fields: decision === 'approve' ? Object.keys(patch) : [],
-    reviewed_by: user.id, reviewed_at: now, notes: `Revisão diária do Claude (${decision === 'approve' ? 'aprovada' : 'rejeitada'}): ${reason}`,
+    run_id: run.id, opportunity_id: id, status: 'approved', source_url: patch.link || opportunity.link,
+    original, proposed: { ...original, ...patch }, changes, evidence, approved_fields: Object.keys(patch),
+    reviewed_by: user.id, reviewed_at: now, notes: `Revisão diária do Claude (aprovada): ${reason}`,
   });
-  run.processed += 1;
-  run[decision === 'approve' ? 'approved' : 'rejected'] += 1;
-  await updateRun(supabase, run.id, { status: 'completed', requested_count: run.processed, processed_count: run.processed, succeeded_count: run.processed, completed_at: now, metadata: { day: run.day, client: 'mcp', approved: run.approved, rejected: run.rejected } });
+  await recordDecision(supabase, run, 'approved');
 
   let enrichment = null;
-  if (decision === 'approve') {
-    try {
-      const result = await enriquecerAutomaticamente(supabase, id);
-      enrichment = { avaliados: result.avaliados, adicionados: result.adicionados, erros: result.errors || null };
-    } catch (error) { enrichment = { erro: error.message }; }
-  }
+  try {
+    const result = await enriquecerAutomaticamente(supabase, id);
+    enrichment = { avaliados: result.avaliados, adicionados: result.adicionados, erros: result.errors || null };
+  } catch (error) { enrichment = { erro: error.message }; }
   return text({ id, decision, applied: true, changes, enrichment });
 }));
 

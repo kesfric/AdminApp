@@ -14,3 +14,5 @@ export { Tabs } from './Tabs';
 export { Table } from './Table';
 export { Stat } from './Stat';
 export { OpportunityFilters, useOpportunityFilters, filterAndSortOpportunities, emptyOpportunityFilters } from './OpportunityFilters';
+export { usePublishCheck, PublishFailures } from './PublishCheck';
+export { DatabaseNotice } from './DatabaseNotice';

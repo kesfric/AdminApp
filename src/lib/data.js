@@ -22,7 +22,7 @@ const D = {
       'Olimpíadas Científicas', 'MUNs', 'Programas Acadêmicos', 'Programas de Intercâmbio',
       'Bolsas de Estudo', 'Competições', 'Competições de Escrita', 'Mentorias',
     ] },
-    { key: 'inscricoes', label: 'Disponibilidade', type: 'radio', options: ['Inscrições abertas', 'Inscrições encerradas'] },
+    { key: 'inscricoes', label: 'Disponibilidade', type: 'radio', options: ['Inscrições abertas', 'Ainda não abriu', 'Inscrições encerradas'] },
     { key: 'nivel', label: 'Nível', type: 'check', options: ['Fundamental', 'Ensino Médio', 'Gap', 'Faculdade'] },
     { key: 'custo', label: 'Custo', type: 'check', options: ['Bolsa', 'Gratuito', 'Totalmente Financiado'] },
     { key: 'interesse', label: 'Interesse', type: 'check', options: ['Meio Ambiente', 'Humanas', 'STEM', 'Linguagens', 'Artes', 'Empreendedorismo', 'Ativismo', 'Tech', 'Política'] },

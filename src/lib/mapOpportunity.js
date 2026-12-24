@@ -6,6 +6,8 @@
 // padrao seguros, pra nenhuma tela quebrar (ex.: filtros chamam .toLowerCase()
 // no titulo/org e .includes() nos arrays).
 
+import { lerDatas, situacaoDasDatas } from './opportunityDates.js';
+
 const arr = (v) => (Array.isArray(v) ? v.filter((x) => x != null && `${x}`.trim()) : (v ? [v] : []));
 const str = (v) => (v == null ? '' : `${v}`);
 // Primeira letra maiúscula (ex.: "anual" -> "Anual"). Vazio continua vazio.
@@ -52,6 +54,7 @@ function toLista(texto) {
 
 export function mapOpportunity(row) {
   const status = str(row.status);
+  const datas = lerDatas(row);
   return {
     // identidade
     id: row.id,
@@ -72,7 +75,9 @@ export function mapOpportunity(row) {
 
     // logistica
     local: str(row.location),
-    prazo: cap(row.deadline),              // '' quando não há prazo
+    prazo: cap(row.deadline),              // texto que o site e a newsletter leem
+    datas,                                 // { abre, fecha, repete, continua, texto }
+    situacao: situacaoDasDatas(datas),     // { estado, frase, detalhe } — o que o painel mostra
 
     // status / estado
     status: STATUS_UI[status] || status || 'Rascunho',

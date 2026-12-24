@@ -1,6 +1,9 @@
 // Leitura E escrita das oportunidades no Supabase (com traducao pro formato da UI).
 import { supabase, isSupabaseConfigured } from './supabase';
 import { mapOpportunities, mapOpportunity } from './mapOpportunity';
+import { faltaNoBanco, migracoesPendentes, semColunasDeData } from './databaseCheck';
+import { descartarOportunidade } from './discard';
+import { formularioParaColunas, temDatas } from './opportunityDates';
 
 // ---------------------------------------------------------------------------
 // LEITURA
@@ -11,13 +14,18 @@ const OPPORTUNITY_SELECT = [
   'additionals', 'resources', 'status', 'inscricoes', 'review', 'created_at', 'type',
   'sentinel_discovery_key', 'qualification_status', 'qualification_reason',
 ].join(',');
+const OPPORTUNITY_SELECT_COM_DATAS = `${OPPORTUNITY_SELECT},opens_at,closes_at,repeats_yearly`;
 
 export async function fetchOpportunities({ throwOnError = false } = {}) {
   if (!isSupabaseConfigured) return [];
-  const { data, error } = await supabase
+  const ler = (colunas) => supabase
     .from('opportunities')
-    .select(OPPORTUNITY_SELECT)
+    .select(colunas)
     .order('created_at', { ascending: false });
+  let { data, error } = await ler(OPPORTUNITY_SELECT_COM_DATAS);
+  // Banco sem a migration das datas: lê sem elas. Senão o catálogo inteiro
+  // sumiria do painel por causa de três colunas.
+  if (faltaNoBanco(error)) ({ data, error } = await ler(OPPORTUNITY_SELECT));
   if (error) {
     if (throwOnError) throw new Error(error.message);
     console.error('[Access+] Erro ao ler oportunidades do Supabase:', error.message);
@@ -45,6 +53,18 @@ function inscricoesParaBanco(inscricoesAbertas) {
   return inscricoesAbertas === false ? 'Encerrada' : 'Aberta';
 }
 
+// Prazo do formulário -> colunas do banco. Só recalcula o texto do site quando
+// alguém mexeu nas datas: corrigir um erro de digitação na descrição não pode
+// mudar, sem querer, o prazo que o estudante vê.
+function prazoParaBanco(form) {
+  if (!form.datasMudaram) {
+    return { deadline: form.prazo || null, inscricoes: inscricoesParaBanco(form.inscricoesAbertas) };
+  }
+  const colunas = { ...formularioParaColunas(form.datas), deadline_checked_at: new Date().toISOString() };
+  // Sem nenhuma data, quem diz se fechou é o botão "Inscrições abertas".
+  return temDatas(form.datas) ? colunas : { ...colunas, inscricoes: inscricoesParaBanco(form.inscricoesAbertas) };
+}
+
 // Monta a linha do banco a partir do formulario do editor. `existente` = o _raw
 // da oportunidade sendo editada (pra preservar campos que o form nao tem: link,
 // language, resources — quando nao vierem no form).
@@ -59,7 +79,6 @@ export function formParaLinha(form, uiStatus, existente = null) {
     areas: form.interesse || [],
     cost: form.custo || null,
     location: form.local || null,
-    deadline: form.prazo || null,
     // colunas de TEXTO no banco (o mapper divide em lista na leitura):
     eligibility: form.elegibilidade || '',
     process: form.processo || '',
@@ -76,7 +95,7 @@ export function formParaLinha(form, uiStatus, existente = null) {
           .filter((r) => r.url || r.label)
       : (ex.resources || []),
     status: statusParaBanco(uiStatus),
-    inscricoes: inscricoesParaBanco(form.inscricoesAbertas),
+    ...prazoParaBanco(form),
   };
 }
 
@@ -87,20 +106,22 @@ function garantirConfig() {
   if (!isSupabaseConfigured) throw new Error('Supabase nao configurado (.env).');
 }
 
-export async function createOpportunity(linha) {
-  garantirConfig();
-  const { data, error } = await supabase
-    .from('opportunities').insert(linha).select().single();
+async function gravar(linha, comando) {
+  let { data, error } = await comando(linha);
+  // Banco sem a migration das datas: salva o texto que o site mostra e o resto.
+  if (faltaNoBanco(error) && 'closes_at' in linha) ({ data, error } = await comando(semColunasDeData(linha)));
   if (error) throw new Error(error.message);
   return mapOpportunity(data);
 }
 
+export async function createOpportunity(linha) {
+  garantirConfig();
+  return gravar(linha, (valores) => supabase.from('opportunities').insert(valores).select().single());
+}
+
 export async function updateOpportunity(id, campos) {
   garantirConfig();
-  const { data, error } = await supabase
-    .from('opportunities').update(campos).eq('id', id).select().single();
-  if (error) throw new Error(error.message);
-  return mapOpportunity(data);
+  return gravar(campos, (valores) => supabase.from('opportunities').update(valores).eq('id', id).select().single());
 }
 
 // Antes de excluir, avisa no log do Sentinel (sentinel_posts) que aquela
@@ -124,12 +145,16 @@ export async function discardOpportunity(id, reason = 'Descartada manualmente no
   garantirConfig();
   const { data: opp, error: readError } = await supabase.from('opportunities').select('id, title, link').eq('id', id).single();
   if (readError) throw new Error(readError.message);
-  const { error: logError } = await supabase.from('discarded_opportunities')
-    .insert({ opportunity_id: opp.id, title: opp.title || '(sem título)', link: opp.link || null, reason, source: 'painel' });
-  if (logError) throw new Error(logError.message);
-  await marcarPostsComoRemovidos(id, `Descartada em ${new Date().toLocaleDateString('pt-BR')}: ${reason}`);
-  const { error } = await supabase.from('opportunities').delete().eq('id', id);
-  if (error) throw new Error(error.message);
+  await descartarOportunidade(supabase, {
+    opportunity: opp, reason, source: 'painel',
+    nota: `Descartada em ${new Date().toLocaleDateString('pt-BR')}: ${reason}`,
+  });
+}
+
+// Migrations que o código espera e o banco ainda não tem (ver databaseCheck.js).
+export async function fetchMigracoesPendentes() {
+  if (!isSupabaseConfigured) return [];
+  return migracoesPendentes(supabase);
 }
 
 export async function deleteOpportunity(id) {

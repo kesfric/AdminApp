@@ -61,7 +61,7 @@ The server never calls a model itself. Your client's model reads the sources and
 | `create_newsletter_draft` / `update_newsletter_draft` | Create or edit a **draft** issue | draft only |
 | `preview_newsletter` | The beehiiv HTML, exactly as the Newsletter screen builds it | no |
 | `list_review_queue` | The *Revisar* queue, oldest first, with what blocks approval for each item | no |
-| `decide_opportunity` | Daily review: approve (only if every check passes; can fix the official link/deadline with a literal quote; triggers link enrichment), reject (with a reason) or skip | status of *Revisar* items |
+| `decide_opportunity` | Daily review: approve (only if every check passes; can fix the official link/deadline and set the opening day (`opens` + `opens_quote`) with a literal quote; triggers link enrichment), reject (with a reason) or skip | status of *Revisar* items |
 
 ### Newsletter drafts
 

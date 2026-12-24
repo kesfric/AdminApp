@@ -52,6 +52,9 @@ import { passaFiltro, slugTitulo, pontuarItem } from '../_lib/scraperFilters.js'
 import { findCatalogMatch } from '../_lib/catalogMatch.js';
 import { enriquecerAutomaticamente } from '../_lib/enrichment.js';
 import { releaseStalePendingPosts } from '../_lib/staleRecovery.js';
+import { erroDeDescarte, linhaDescartada } from '../../src/lib/discard.js';
+import { faltaNoBanco } from '../../src/lib/databaseCheck.js';
+import { colunasDoSite, dataParaIso, lerDatas } from '../../src/lib/opportunityDates.js';
 import {
   processPost, activeOpportunityTagNames, createRun, updateRun,
   discoveryTitleSimilarity, scrapeInstagramLeads,
@@ -473,16 +476,41 @@ export async function excluirDesqualificadas(supabase) {
     .neq('status', 'Aprovada');
   if (error) throw error;
   if (!alvo?.length) return 0;
-  const { error: logError } = await supabase.from('discarded_opportunities').insert(alvo.map((o) => ({
-    opportunity_id: o.id, title: o.title || '(sem título)', link: o.link || null,
-    reason: o.qualification_reason || 'Fora do público (Sentinel).', source: 'limpeza',
-  })));
-  if (logError) throw logError;
+  const { error: logError } = await supabase.from('discarded_opportunities').insert(alvo.map(
+    (o) => linhaDescartada(o, o.qualification_reason || 'Fora do público (Sentinel).', 'limpeza'),
+  ));
+  if (logError) throw erroDeDescarte(logError);
   const ids = alvo.map((o) => o.id);
   await supabase.from('sentinel_posts').update({ status: 'rejected', error: 'Excluída do catálogo: fora do público.' }).in('opportunity_id', ids);
   const { error: deleteError } = await supabase.from('opportunities').delete().in('id', ids);
   if (deleteError) throw deleteError;
   return ids.length;
+}
+
+// O texto do prazo envelhece sozinho: "Abre em 18 de janeiro" precisa virar a
+// data em que fecha no dia 18, e uma data vencida de quem repete todo ano
+// precisa virar "Costuma abrir…". Todo dia o cron recalcula, só para quem já
+// tem as datas preenchidas por alguém do time (abertura ou "repete todo ano").
+// Quem tem só o texto antigo não muda.
+export async function atualizarFrasesDePrazo(supabase, hoje = new Date()) {
+  const { data, error } = await supabase.from('opportunities')
+    .select('id, deadline, inscricoes, opens_at, closes_at, repeats_yearly')
+    .eq('status', 'Aprovada')
+    .or('opens_at.not.is.null,repeats_yearly.not.is.null');
+  if (faltaNoBanco(error)) return 0;   // banco sem a migration das datas: nada a recalcular
+  if (error) throw error;
+  let atualizadas = 0;
+  for (const row of data || []) {
+    const datas = lerDatas(row);
+    const site = colunasDoSite(datas, hoje);
+    if (site.deadline === row.deadline && site.inscricoes === row.inscricoes) continue;
+    // Guarda o fechamento antes de trocar o texto: até ali ele podia estar só no texto.
+    const { error: updateError } = await supabase.from('opportunities')
+      .update({ ...site, closes_at: dataParaIso(datas.fecha) }).eq('id', row.id);
+    if (updateError) throw updateError;
+    atualizadas += 1;
+  }
+  return atualizadas;
 }
 
 // MUDANÇA IMPORTANTE (bug real, achado com dado de produção): isso costumava
@@ -597,6 +625,12 @@ export default async function handler(req, res) {
       } catch (error) {
         console.error('Exclusão de desqualificadas falhou:', error.message);
       }
+      let prazosAtualizados = 0;
+      try {
+        prazosAtualizados = await atualizarFrasesDePrazo(supabase);
+      } catch (error) {
+        console.error('Atualização das frases de prazo falhou:', error.message);
+      }
       // Destrava posts presos em "pending" por uma execução anterior que
       // morreu no meio (ver api/_lib/staleRecovery.js) — também best-effort.
       let travadosLiberadosAutomatico = { requeued: 0, failed: 0 };
@@ -633,7 +667,7 @@ export default async function handler(req, res) {
       } catch (error) {
         console.error('Enriquecimento automático falhou:', error.message);
       }
-      res.status(200).json({ ...resultado, pesquisaAutomatica, instagramSemanal, limpezaAutomatica, desqualificadasExcluidas, enriquecimentoAutomatico, travadosLiberadosAutomatico });
+      res.status(200).json({ ...resultado, pesquisaAutomatica, instagramSemanal, limpezaAutomatica, desqualificadasExcluidas, prazosAtualizados, enriquecimentoAutomatico, travadosLiberadosAutomatico });
       return;
     }
     if (req.method === 'POST') {

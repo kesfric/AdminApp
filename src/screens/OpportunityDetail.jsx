@@ -147,7 +147,7 @@ export default function OpportunityDetail({ opp, onBack, onEdit, onDelete, onTog
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7 }}>
             <Badge variant={D.tipoVariant[opp.tipo] || 'neutral'}>{opp.tipo}</Badge>
-            <Badge variant={D.custoVariant[opp.custo] || 'neutral'}>{opp.custo}</Badge>
+            {opp.custo && <Badge variant={D.custoVariant[opp.custo] || 'neutral'}>{opp.custo}</Badge>}
             {availability !== OPPORTUNITY_AVAILABILITY.UNKNOWN && availability !== opp.status && (
               <Badge variant={availabilityVariant(opp)} dot>{availability}</Badge>
             )}
@@ -318,7 +318,9 @@ export default function OpportunityDetail({ opp, onBack, onEdit, onDelete, onTog
           <Card>
             <CardHeader><CardTitle style={{ fontSize: 15 }}>Resumo</CardTitle></CardHeader>
             <CardBody style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 10 }}>
-              <Fact icon="calendar"    label="Prazo de inscrição" value={opp.prazo} />
+              <Fact icon="calendar"    label="Inscrições" value={opp.situacao ? (
+                <>{opp.situacao.frase}{opp.situacao.detalhe && <small className="prazo-detalhe">{opp.situacao.detalhe}</small>}</>
+              ) : opp.prazo} />
               <Fact icon="bar-chart-3" label="Nível"              value={opp.nivel.join(' · ')} />
               <Fact icon="users"       label="Público-alvo"       value={(opp.publicoAlvo || []).join(' · ')} />
               <Fact icon="wallet"      label="Custo"              value={opp.custo} />

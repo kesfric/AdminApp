@@ -5,6 +5,7 @@ import { Select } from './Select';
 import { Ic } from '../lib/icons';
 import D from '../lib/data';
 import { opportunityAvailability } from '../lib/opportunityAvailability';
+import { ordemPorData } from '../lib/opportunityDates';
 
 export const emptyOpportunityFilters = () => ({
   tipo: [], nivel: [], custo: [], interesse: [], publicoAlvo: [], inscricoes: null,
@@ -28,12 +29,16 @@ function deadlineTime(value) {
   return new Date(year, month, Number(match[1])).getTime();
 }
 
+// Com as datas lidas, ordena pelo próximo dia que importa (fecha, abre ou
+// costuma abrir). Sem elas, continua lendo o texto.
+const ordemDoPrazo = (opportunity) => (opportunity.datas ? ordemPorData(opportunity.datas) : deadlineTime(opportunity.prazo));
+
 export function filterAndSortOpportunities(opportunities, query, filters, sort) {
   const q = text(query).trim();
   const rows = (opportunities || []).filter((opportunity) => {
     const searchable = [
       opportunity.titulo, opportunity.descricao, opportunity.tipo,
-      opportunity.custo, opportunity.prazo, ...(opportunity.tagsRelacionadas || []),
+      opportunity.custo, opportunity.prazo, opportunity.situacao?.frase, ...(opportunity.tagsRelacionadas || []),
     ].map(text).join(' ');
     if (q && !searchable.includes(q)) return false;
     if (filters.tipo.length && !filters.tipo.includes(opportunity.tipo)) return false;
@@ -47,7 +52,10 @@ export function filterAndSortOpportunities(opportunities, query, filters, sort) 
 
   return rows.sort((a, b) => {
     if (sort === 'alfabetica') return String(a.titulo || '').localeCompare(String(b.titulo || ''), 'pt-BR');
-    if (sort === 'prazo') return deadlineTime(a.prazo) - deadlineTime(b.prazo);
+    if (sort === 'prazo') {
+      const [ordemA, ordemB] = [ordemDoPrazo(a), ordemDoPrazo(b)];
+      return ordemA === ordemB ? 0 : ordemA - ordemB;   // Infinity - Infinity seria NaN
+    }
     return new Date(b._raw?.created_at || 0) - new Date(a._raw?.created_at || 0);
   });
 }

@@ -7,8 +7,8 @@
 //   1. ESCOLHA (sem rede): só oportunidades com prazo passado, vazio ou só com
 //      o mês, que não foram verificadas nos últimos CHECK_INTERVAL_DAYS dias.
 //   2. BUSCA: só o link oficial + no máximo 1 página de inscrição/prazo.
-//   3. DETECÇÃO (sem IA): prazo futuro com citação literal, inscrições
-//      contínuas, inscrições encerradas, link quebrado. Página igual à da
+//   3. DETECÇÃO (sem IA): prazo futuro com citação literal, dia em que abre,
+//      inscrições contínuas, inscrições encerradas, link quebrado. Página igual à da
 //      última verificação (mesma impressão digital) → nada a fazer.
 //   4. IA (só se precisar): página mudou e nenhum detector achou nada → o
 //      modelo vê SÓ as frases com datas (~2.500 caracteres), e a citação
@@ -25,6 +25,10 @@ import {
   isPastDate, normalizeDeadlineOutput, parseDateParts,
 } from '../sentinel.js';
 import { refreshBucket } from '../../mcp/catalogTriage.js';
+import { faltaNoBanco, semColunasDeData } from '../../src/lib/databaseCheck.js';
+import { parseCatalogDeadline } from '../../src/lib/deadline.js';
+import { colunasDoSite, dataParaIso, lerDatas } from '../../src/lib/opportunityDates.js';
+import { findOpeningEvidence } from './openingEvidence.js';
 
 export const CHECK_INTERVAL_DAYS = 30;
 export const MAX_PER_RUN = 15;
@@ -32,6 +36,8 @@ const MAX_AI_CALLS_PER_RUN = 5;
 const CONCURRENCY = 3;
 const SNIPPET_CHARS = 2500;
 const DAY_MS = 24 * 60 * 60 * 1000;
+// Perto de fechar, confere de novo: prazo adiantado ou prorrogado aparece aqui.
+const CLOSING_SOON_DAYS = 10;
 
 // Buckets de catalogTriage que NÃO precisam de verificação: prazo futuro já
 // confirmado.
@@ -40,13 +46,19 @@ const FRESH_BUCKETS = new Set(['future_beyond_window', 'in_window']);
 export function needsDeadlineCheck(opportunity, today = new Date()) {
   if (!opportunity?.link) return false;
   if (!['Aprovada', 'Encerrada'].includes(opportunity.status)) return false;
-  if (FRESH_BUCKETS.has(refreshBucket(opportunity.deadline, today))) return false;
   const checkedAt = opportunity.deadline_checked_at ? new Date(opportunity.deadline_checked_at) : null;
+  if (closesSoon(opportunity, today)) return !checkedAt || today - checkedAt >= CLOSING_SOON_DAYS * DAY_MS;
+  if (FRESH_BUCKETS.has(refreshBucket(opportunity.deadline, today))) return false;
   return !checkedAt || today - checkedAt >= CHECK_INTERVAL_DAYS * DAY_MS;
 }
 
+function closesSoon(opportunity, today) {
+  const { fecha } = lerDatas(opportunity);
+  return Boolean(fecha) && fecha >= today && fecha - today <= CLOSING_SOON_DAYS * DAY_MS;
+}
+
 export function pickForDeadlineCheck(rows = [], today = new Date(), limit = MAX_PER_RUN) {
-  const rank = { month_in_window: 0, past_cycle_due: 1, empty: 2, month_soon: 3, rolling: 4, month_later: 5, past_later: 6 };
+  const rank = { in_window: -1, month_in_window: 0, past_cycle_due: 1, empty: 2, month_soon: 3, rolling: 4, month_later: 5, past_later: 6 };
   return rows
     .filter((row) => needsDeadlineCheck(row, today))
     .sort((a, b) => (rank[refreshBucket(a.deadline, today)] ?? 9) - (rank[refreshBucket(b.deadline, today)] ?? 9) || Number(b.id) - Number(a.id))
@@ -67,12 +79,21 @@ export function pickDeadlinePage(links = [], primaryUrl = '') {
 }
 
 // Decide o resultado SEM IA. Devolve { kind, patch?, evidence?, needsAi }.
-//   kind: 'deadline' | 'rolling' | 'closed' | 'unchanged' | 'nothing'
+//   kind: 'deadline' | 'opening' | 'rolling' | 'closed' | 'unchanged' | 'nothing'
 export function decideDeadlineOutcome({ opportunity, sources, fingerprint, today = new Date() }) {
   if (opportunity.page_fingerprint && opportunity.page_fingerprint === fingerprint) {
     return { kind: 'unchanged', needsAi: false };
   }
   const deadline = findRelevantDeadlineEvidence(sources, today, opportunity);
+  const opening = findOpeningEvidence(sources, today);
+  if (opening) {
+    // Achou o dia em que abre: guarda as duas datas e calcula o texto do site.
+    // O período escrito na mesma frase vale mais que um prazo achado em outro trecho.
+    const fecha = opening.closes || (deadline ? parseCatalogDeadline(deadline.value) : null);
+    const patch = datesPatch(opportunity, opening.opens, fecha, today);
+    if (alreadySaved(opportunity, patch)) return { kind: 'nothing', needsAi: false };
+    return { kind: 'opening', evidence: { quote: opening.quote, source_url: opening.source_url, kind: 'application_opening' }, patch, needsAi: false };
+  }
   if (deadline && !isPastDate(deadline.value, today)) {
     if (deadline.value === opportunity.deadline && opportunity.inscricoes === 'Aberta') return { kind: 'nothing', needsAi: false };
     return { kind: 'deadline', evidence: deadline, patch: reopenPatch(opportunity, deadline.value), needsAi: false };
@@ -90,6 +111,15 @@ export function decideDeadlineOutcome({ opportunity, sources, fingerprint, today
   // Só um prazo PASSADO (o ciclo atual ainda não foi anunciado) não é novidade.
   return { kind: 'nothing', needsAi: true };
 }
+
+function datesPatch(opportunity, abre, fecha, today) {
+  const datas = { abre, fecha: fecha && fecha > abre ? fecha : null, repete: opportunity.repeats_yearly ?? null, continua: false, texto: '' };
+  const patch = { opens_at: dataParaIso(datas.abre), closes_at: dataParaIso(datas.fecha), ...colunasDoSite(datas, today) };
+  if (opportunity.status === 'Encerrada') patch.status = 'Aprovada';
+  return patch;
+}
+
+const alreadySaved = (opportunity, patch) => Object.entries(patch).every(([field, value]) => (opportunity[field] ?? null) === (value ?? null));
 
 function reopenPatch(opportunity, deadline) {
   const patch = { deadline, inscricoes: 'Aberta' };
@@ -201,9 +231,13 @@ async function mapLimit(items, limit, fn) {
 // propostas para o resto e devolve um resumo para a tela.
 export async function runDeadlineCheck(supabase, { runId, userId, opportunityIds = null, today = new Date(), deps = {} } = {}) {
   const columns = 'id, title, link, deadline, status, inscricoes, deadline_checked_at, page_fingerprint';
-  let query = supabase.from('opportunities').select(columns);
-  query = opportunityIds?.length ? query.in('id', opportunityIds) : query.in('status', ['Aprovada', 'Encerrada']);
-  const { data: rows, error } = await query;
+  const read = (selected) => {
+    const query = supabase.from('opportunities').select(selected);
+    return opportunityIds?.length ? query.in('id', opportunityIds) : query.in('status', ['Aprovada', 'Encerrada']);
+  };
+  let { data: rows, error } = await read(`${columns}, opens_at, closes_at, repeats_yearly`);
+  const semDatas = faltaNoBanco(error);   // banco ainda sem a migration das datas
+  if (semDatas) ({ data: rows, error } = await read(columns));
   if (error) throw error;
   const picked = opportunityIds?.length ? rows : pickForDeadlineCheck(rows, today);
 
@@ -216,15 +250,16 @@ export async function runDeadlineCheck(supabase, { runId, userId, opportunityIds
     metrics = addMetrics(metrics, result.metrics || {});
     const now = new Date().toISOString();
     const base = { run_id: runId, opportunity_id: opportunity.id, source_url: opportunity.link, model_calls: result.usedAi ? 1 : 0, page_fetches: result.metrics?.pageFetches || 0, input_tokens: result.metrics?.inputTokens || 0, output_tokens: result.metrics?.outputTokens || 0 };
-    const original = { deadline: opportunity.deadline ?? null, status: opportunity.status, inscricoes: opportunity.inscricoes ?? null };
+    const original = { title: opportunity.title, deadline: opportunity.deadline ?? null, opens_at: opportunity.opens_at ?? null, closes_at: opportunity.closes_at ?? null, status: opportunity.status, inscricoes: opportunity.inscricoes ?? null };
 
     if (result.patch) {
+      if (semDatas) result.patch = semColunasDeData(result.patch);
       const { error: updateError } = await supabase.from('opportunities').update({ ...result.patch, deadline_checked_at: now, page_fingerprint: result.fingerprint }).eq('id', opportunity.id);
       if (updateError) return { id: opportunity.id, title: opportunity.title, kind: 'failed', error: updateError.message };
       const changes = Object.fromEntries(Object.entries(result.patch).map(([field, after]) => [field, { before: original[field] ?? null, after }]));
       await supabase.from('sentinel_research_proposals').insert({
         ...base, status: 'approved', original, proposed: { ...original, ...result.patch }, changes,
-        evidence: { [result.patch.deadline ? 'deadline' : 'inscricoes']: result.evidence },
+        evidence: { [result.patch.opens_at ? 'opens_at' : result.patch.deadline ? 'deadline' : 'inscricoes']: result.evidence },
         approved_fields: Object.keys(result.patch), reviewed_by: userId || null, reviewed_at: now,
         notes: 'Aplicado automaticamente pela verificação anual de prazos (citação literal da página oficial, sem IA).',
       });

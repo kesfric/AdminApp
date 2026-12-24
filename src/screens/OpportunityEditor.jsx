@@ -4,7 +4,10 @@ import TagSelector from '../components/TagSelector';
 import { Ic } from '../lib/icons';
 import D from '../lib/data';
 import { fetchOpportunityTags } from '../lib/tags';
-import { catalogDeadlineToInputValue, inputValueToCatalogDeadline, ROLLING_DEADLINE_TEXT, isRollingDeadline } from '../lib/deadline';
+import { parseCatalogDeadline, isRollingDeadline } from '../lib/deadline';
+import {
+  colunasDoSite, datasParaFormulario, ehFraseCalculada, erroNasDatas, formularioParaDatas, situacaoDasDatas, temDatas,
+} from '../lib/opportunityDates';
 
 function Chips({ options, value, onToggle }) {
   return (
@@ -57,6 +60,8 @@ const normalizeRecursos = (recursos) => (Array.isArray(recursos) ? recursos : []
 // nunca mudou. Normalizar pra string vazia força o <select> a mostrar
 // "Selecione…" de verdade, então a primeira escolha do usuário conta como
 // mudança real e dispara o onChange.
+const REPETE_OPCOES = { sim: 'Sim', nao: 'Não', '': 'Não sei' };
+
 const COST_OPTIONS = ['Bolsa', 'Gratuito', 'Totalmente Financiado'];
 const normalizeCusto = (custo) => (COST_OPTIONS.includes(custo) ? custo : '');
 
@@ -69,6 +74,7 @@ export default function OpportunityEditor({ opp, onCancel, onSave, onDelete, onR
     link: get('link', ''), lingua: get('lingua', ''),
     areaAtuacao: get('areaAtuacao', ''), custo: isNew ? 'Gratuito' : normalizeCusto(get('custo', '')),
     local: get('local', ''), prazo: get('prazo', ''),
+    datas: datasParaFormulario(opp?._raw),
     recursos: normalizeRecursos(get('recursos', [])),
     nivel: get('nivel', []), interesse: get('interesse', []),
     publicoAlvo: get('publicoAlvo', []) || [],
@@ -80,14 +86,24 @@ export default function OpportunityEditor({ opp, onCancel, onSave, onDelete, onR
     infoAdicional: get('infoAdicional', ''),
     tags: get('tagsRelacionadas', []) || [],
   });
-  const [prazoContinuo, setPrazoContinuo] = useState(isRollingDeadline(get('prazo', '')));
+  const [datasIniciais] = useState(form.datas);
   const [availableTags, setAvailableTags] = useState([]);
   const [researching, setResearching] = useState(false);
   const [sentinelNotice, setSentinelNotice] = useState(null);
   const [confirm, setConfirm] = useState(false);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const setData = (k, v) => setForm((f) => ({ ...f, datas: { ...f.datas, [k]: v } }));
   const toggleIn = (k) => (o) => set(k, form[k].includes(o) ? form[k].filter((x) => x !== o) : form[k].concat(o));
   const F = (key) => D.filters.find((f) => f.key === key).options;
+
+  // Datas: o texto do site só muda se alguém mexer nelas nesta edição.
+  const datasMudaram = JSON.stringify(form.datas) !== JSON.stringify(datasIniciais);
+  const erroDeData = erroNasDatas(form.datas);
+  const datasLidas = formularioParaDatas(form.datas);
+  const previa = situacaoDasDatas(datasLidas);
+  const noSite = datasMudaram ? colunasDoSite(datasLidas) : { deadline: form.prazo || 'A confirmar', inscricoes: form.inscricoesAbertas === false ? 'Encerrada' : 'Aberta' };
+  const textoAntigo = form.prazo && !parseCatalogDeadline(form.prazo) && !isRollingDeadline(form.prazo) && !ehFraseCalculada(form.prazo) ? form.prazo : '';
+  const salvar = (status) => { if (!erroDeData) onSave({ ...form, datasMudaram }, status); };
 
   useEffect(() => {
     let active = true;
@@ -119,7 +135,7 @@ export default function OpportunityEditor({ opp, onCancel, onSave, onDelete, onR
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18, maxWidth: 860 }}>
       {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
         <Button variant="ghost" size="sm" iconLeft={Ic('arrow-left', 'ico-sm')} onClick={onCancel}>Voltar</Button>
         <h1 style={{ fontFamily: 'var(--font-display)', fontWeight: 800, fontSize: 22, letterSpacing: '-0.02em' }}>
           {isNew ? 'Nova oportunidade' : 'Editar oportunidade'}
@@ -176,31 +192,39 @@ export default function OpportunityEditor({ opp, onCancel, onSave, onDelete, onR
           <Chips options={F('publicoAlvo')} value={form.publicoAlvo} onToggle={toggleIn('publicoAlvo')} />
         </Field>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '14px 16px', background: 'var(--neutral-50)', borderRadius: 'var(--radius-md)' }}>
-          <Switch label="Inscrições abertas" checked={form.inscricoesAbertas} onChange={(e) => set('inscricoesAbertas', e.target.checked)} />
+          {temDatas(form.datas)
+            ? <small style={{ color: 'var(--muted-foreground)' }}>Se está aberta ou encerrada, sai das datas em “Prazo e local”.</small>
+            : <Switch label="Inscrições abertas" checked={form.inscricoesAbertas} onChange={(e) => set('inscricoesAbertas', e.target.checked)} />}
           <Switch label="Destacar na home"   checked={form.destaque}         onChange={(e) => set('destaque', e.target.checked)} />
         </div>
       </EditorSection>
 
       <EditorSection title="Prazo e local">
-        <Field label="Prazo de inscrição" htmlFor="ed-p">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <DatePicker
-              id="ed-p"
-              value={catalogDeadlineToInputValue(form.prazo)}
-              disabled={prazoContinuo}
-              onChange={(inputValue) => set('prazo', inputValueToCatalogDeadline(inputValue))}
-            />
-            <Checkbox
-              checked={prazoContinuo}
-              onChange={(e) => {
-                const on = e.target.checked;
-                setPrazoContinuo(on);
-                set('prazo', on ? ROLLING_DEADLINE_TEXT : '');
-              }}
-              label="Inscrições contínuas (sem prazo fixo)"
-            />
+        {textoAntigo && !datasMudaram && (
+          <div className="workflow-notice workflow-notice--warning">
+            No catálogo está escrito “{textoAntigo}”, e não dá para saber se é quando abre, quando fecha ou o dia da prova. Confira no site oficial e preencha as datas.
           </div>
-        </Field>
+        )}
+        <div className="ap-form-grid-2" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+          <Field label="Abre em" htmlFor="ed-abre">
+            <DatePicker id="ed-abre" value={form.datas.abre} disabled={form.datas.continua} onChange={(v) => setData('abre', v)} />
+          </Field>
+          <Field label="Fecha em" htmlFor="ed-fecha" error={erroDeData}>
+            <DatePicker id="ed-fecha" value={form.datas.fecha} disabled={form.datas.continua} onChange={(v) => setData('fecha', v)} />
+          </Field>
+        </div>
+        <Checkbox checked={form.datas.continua} onChange={(e) => setData('continua', e.target.checked)} label="Inscrições contínuas (sem data para fechar)" />
+        {!form.datas.continua && (
+          <Field label="Repete todo ano?" hint="Só achou a data da última edição? Coloque essa mesma e marque “Sim”. O estudante vai ver que é uma previsão.">
+            <Chips options={Object.values(REPETE_OPCOES)} value={[REPETE_OPCOES[form.datas.repete]]}
+              onToggle={(rotulo) => setData('repete', Object.keys(REPETE_OPCOES).find((k) => REPETE_OPCOES[k] === rotulo))} />
+          </Field>
+        )}
+        <div className="prazo-previa" aria-live="polite">
+          <span>No site vai aparecer</span>
+          <strong>{noSite.inscricoes === 'Encerrada' ? 'Inscrições encerradas' : noSite.deadline}</strong>
+          {previa.detalhe && (datasMudaram || !textoAntigo) && <small>{previa.detalhe}. Por enquanto, isto só aparece aqui no painel.</small>}
+        </div>
         <Field label="Local" htmlFor="ed-l" hint="Onde a oportunidade acontece (ex.: Remoto, ou uma cidade)."><Input id="ed-l" value={form.local} onChange={(e) => set('local', e.target.value)} placeholder="Ex.: Remoto, ou Salvador, BA" /></Field>
       </EditorSection>
 
@@ -261,15 +285,15 @@ export default function OpportunityEditor({ opp, onCancel, onSave, onDelete, onR
 
       {/* Sticky action bar */}
       <div style={{
-        position: 'sticky', bottom: 0, display: 'flex', gap: 10, alignItems: 'center',
+        position: 'sticky', bottom: 0, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center',
         padding: '14px 16px', background: 'rgba(255,255,255,.9)', backdropFilter: 'blur(8px)',
         border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', boxShadow: 'var(--shadow-md)',
       }}>
         {!isNew && <Button variant="ghost" iconLeft={Ic('trash-2', 'ico-sm')} style={{ color: 'var(--vermelha)' }} onClick={() => setConfirm(true)}>Excluir</Button>}
         <div style={{ flex: 1 }} />
         <Button variant="ghost" onClick={onCancel}>Cancelar</Button>
-        <Button variant="outline" iconLeft={Ic('save', 'ico-sm')} onClick={() => onSave(form, 'Rascunho')}>Salvar rascunho</Button>
-        <Button variant="primary" iconLeft={Ic('send', 'ico-sm')} onClick={() => onSave(form, 'Publicada')} disabled={unqualified} title={unqualified ? 'Revise a qualificação antes de publicar.' : undefined}>Publicar</Button>
+        <Button variant="outline" iconLeft={Ic('save', 'ico-sm')} onClick={() => salvar('Rascunho')} disabled={Boolean(erroDeData)}>Salvar rascunho</Button>
+        <Button variant="primary" iconLeft={Ic('send', 'ico-sm')} onClick={() => salvar('Publicada')} disabled={unqualified || Boolean(erroDeData)} title={unqualified ? 'Revise a qualificação antes de publicar.' : undefined}>Publicar</Button>
       </div>
 
       <Dialog open={confirm} onClose={() => setConfirm(false)}

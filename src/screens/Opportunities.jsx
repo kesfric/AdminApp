@@ -3,13 +3,16 @@ import { Ic } from '../lib/icons';
 import D from '../lib/data';
 import { availabilityVariant, OPPORTUNITY_AVAILABILITY, opportunityAvailability } from '../lib/opportunityAvailability';
 
-export default function Opportunities({ onOpen, onNew, onEdit, perms = {} }) {
-  const filterController = useOpportunityFilters(D.opportunities);
+// Recebe a lista por prop (um array novo a cada carga). Antes lia D.opportunities,
+// que é sempre o mesmo array: quando o catálogo chegava depois do login, a lista
+// não percebia a mudança e ficava vazia até alguém trocar de tela.
+export default function Opportunities({ opportunities = D.opportunities, onOpen, onNew, onEdit, perms = {} }) {
+  const filterController = useOpportunityFilters(opportunities);
   const rows = filterController.rows;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
-      <OpportunityFilters controller={filterController} total={D.opportunities.length} />
+      <OpportunityFilters controller={filterController} total={opportunities.length} />
 
       {/* List */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
@@ -28,7 +31,7 @@ export default function Opportunities({ onOpen, onNew, onEdit, perms = {} }) {
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                   <Badge variant={D.tipoVariant[o.tipo] || 'neutral'}>{o.tipo}</Badge>
-                  <Badge variant={D.custoVariant[o.custo] || 'neutral'}>{o.custo}</Badge>
+                  {o.custo && <Badge variant={D.custoVariant[o.custo] || 'neutral'}>{o.custo}</Badge>}
                   {o.nivel.map((n) => <Badge key={n} variant="neutral">{n}</Badge>)}
                   {(o.publicoAlvo || []).map((p) => <Badge key={p} variant="lime">{p}</Badge>)}
                   {o.qualificacao === 'unqualified' && <Badge variant="danger">Desqualificada</Badge>}
@@ -39,9 +42,9 @@ export default function Opportunities({ onOpen, onNew, onEdit, perms = {} }) {
               <div className="opp-row-actions" style={{ flex: 'none', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 10, width: 168 }}>
                 <Badge variant={D.statusVariant[o.status]} dot>{o.status}</Badge>
                 <div style={{ fontSize: 12.5, color: 'var(--muted-foreground)', textAlign: 'right' }}>
-                  {o.prazo && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, justifyContent: 'flex-end' }}>
-                      {Ic('calendar', 'ico-xs')} {o.prazo}
+                  {(o.situacao?.frase || o.prazo) && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, justifyContent: 'flex-end' }} title={o.situacao?.detalhe || undefined}>
+                      {Ic('calendar', 'ico-xs')} {o.situacao?.frase || o.prazo}
                     </div>
                   )}
                   {o.comentarios && o.comentarios.length > 0 && (
@@ -68,7 +71,7 @@ export default function Opportunities({ onOpen, onNew, onEdit, perms = {} }) {
           <Card flat>
             <div style={{ padding: 48, textAlign: 'center', color: 'var(--muted-foreground)' }}>
               <div style={{ marginBottom: 8, display: 'flex', justifyContent: 'center' }}>{Ic('search-x', 'ico')}</div>
-              {D.opportunities.length === 0
+              {opportunities.length === 0
                 ? 'Nenhuma oportunidade cadastrada ainda.'
                 : 'Nenhuma oportunidade encontrada com esses filtros.'}
               {(filterController.activeCount > 0 || filterController.query) && (

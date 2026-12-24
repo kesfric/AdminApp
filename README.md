@@ -44,7 +44,7 @@ Instagram (Mon) │  (no AI)            (no AI)              (no AI)            
 **Principles**
 
 - **Code checks before AI.** Filters, duplicate checks and deadline detection are plain code: free and predictable. The AI is used only where reading is needed.
-- **Nothing is published on the AI's word alone.** Every fact needs a quote that appears *literally* on the official page. Approval requires an official link, an accepted cost (Gratuito / Bolsa / Totalmente Financiado), a level, and a future or rolling deadline (`mcp/reviewDecision.js`).
+- **Nothing is published on the AI's word alone.** Every fact needs a quote that appears *literally* on the official page. Approval requires an official link, an accepted cost (Gratuito / Bolsa / Totalmente Financiado), a level, and a date that holds today: a future deadline, a confirmed future opening day, or rolling admissions (`mcp/reviewDecision.js`). The panel runs the same checks before anything is published by hand and lists what is missing; a person can still publish anyway.
 - **Everything is logged.** Every run, proposal and automatic decision appears in **Sentinel → Execuções**, with its sources and API usage.
 
 **Off-target opportunities are deleted, not kept.** Discarding in the panel, a rejection in Claude's daily review, and the daily cleanup (anything marked *fora do público* that isn't published) all delete the row and keep only its title, link and reason in `discarded_opportunities`. Published opportunities are never deleted automatically.
@@ -59,7 +59,7 @@ Instagram (Mon) │  (no AI)            (no AI)              (no AI)            
 |---|---|
 | **Visão geral** | Dashboard: catalog numbers and what needs attention |
 | **Oportunidades** | The catalog: search, filter, open, edit, publish. "Gerenciar tags" edits the keyword vocabulary |
-| **Em revisão** | Opportunities waiting for a human decision |
+| **Em revisão** | Opportunities waiting for a human decision: edit, reject or approve. Each card lists what still needs checking |
 | **Sentinel** | *Revisar catálogo*: AI review of existing entries (field-by-field proposals) and the **yearly deadline check**. *Encontrar oportunidades*: collect sources, the Instagram account list, search a single URL, and *Resultados por fonte*. *Execuções*: history, failures and API usage of every run |
 | **Submissões** | Opportunities sent by organizations through the public site |
 | **Newsletter** | Build an issue from eligible opportunities and export Beehiiv-ready HTML |
@@ -70,6 +70,18 @@ An opportunity has three independent fields:
 - `status`: the editorial flow (`Aprovada` = published, `Revisar` = waiting, `Rascunho` = hidden draft).
 - `inscricoes`: whether applications are open (`Aberta` / `Encerrada`).
 - `qualification_status`: the Sentinel's verdict on whether Brazilian students can take part.
+
+### Dates
+
+The team stores two dates and one answer. The sentence people read is always computed (`src/lib/opportunityDates.js`), never typed:
+
+| Column | Meaning |
+|---|---|
+| `opens_at` | Day applications open (the last edition's, if that is all we have) |
+| `closes_at` | Day applications close |
+| `repeats_yearly` | `true`, `false`, or `null` when nobody has confirmed it |
+
+`deadline` is still there because the public site and the newsletter read it. The panel, the deadline check and the daily cron write it from the dates: a full date while applications are open (`14 de janeiro de 2027`), otherwise a sentence without the year (`Abre em 18 de janeiro`, `Costuma abrir no começo de fevereiro`, `Data a conferir`). With the year, it would be read as a closing date. If `deadline` holds a full date, it wins over `closes_at`, because the Sentinel and manual edits in Supabase still write there.
 
 ---
 
@@ -86,6 +98,7 @@ api/                         Vercel serverless functions (Node). Only files NOT 
     scraperFetch.js          WordPress REST / RSS fetching with retry
     catalogMatch.js          "Is this lead already in the catalog?" without AI
     deadlineCheck.js         Cheap yearly deadline check
+    openingEvidence.js       Finds the day applications open on the official page
     enrichment.js            Extra links (Serper, YouTube, Reddit) judged by the AI
     modelProvider.js         Which OpenAI-compatible API to call (NVIDIA by default)
     staleRecovery.js         Releases leads stuck in "pending"
@@ -95,6 +108,9 @@ mcp/                         MCP server: the Sentinel as tools for Claude (see m
 src/                         React panel (Vite)
   screens/                   One file per screen
   lib/                       Data access (Supabase), mapping, helpers
+    opportunityDates.js      Opening/closing dates and the sentence shown to students
+    discard.js               Rejecting an opportunity (panel, daily review and cleanup)
+    databaseCheck.js         Migrations the code expects and the database may not have yet
   components/                UI components (design system)
 supabase/migrations/         Database schema, in order
 .claude/skills/              Claude skill for preparing the newsletter
@@ -141,6 +157,8 @@ Set them in `.env` locally and in **Vercel → Settings → Environment Variable
 ## Database (Supabase)
 
 The schema lives in `supabase/migrations/`, applied in filename order. To apply a new migration, paste it into **Supabase → SQL Editor** and run it. Migrations in this repo are written to be safe to run twice.
+
+The panel checks this by itself: if the database is behind the code, a yellow notice names the file that still has to be run and what does not work without it (`src/lib/databaseCheck.js`). Add new required migrations to that list.
 
 | Table | Contents |
 |---|---|
@@ -199,10 +217,10 @@ In **Sentinel → Revisar catálogo**, select opportunities and click **Gerar pr
 
 ### 5. Yearly deadline check
 
-**Sentinel → Revisar catálogo → Verificar prazos** checks up to 15 opportunities per click whose deadline has passed, is empty or is month-only, and that were not checked in the last 30 days:
+**Sentinel → Revisar catálogo → Verificar prazos** checks up to 15 opportunities per click whose deadline has passed, is empty or is month-only, and that were not checked in the last 30 days. Opportunities closing within ten days are checked again, because deadlines move:
 
 - It loads only the official link plus one application page, and skips pages that haven't changed since the last check.
-- A new deadline, rolling applications or "closed" found **by code with a literal quote** is applied automatically and logged.
+- A new deadline, the day applications open, rolling applications or "closed" found **by code with a literal quote** is applied automatically and logged.
 - Only when the code finds nothing, the AI reads the sentences that contain dates (~2,500 characters). Its answer becomes a **pending proposal**.
 - Dead links are listed in the report.
 
@@ -216,7 +234,7 @@ When an opportunity is approved (in the panel, or by Claude's daily review), the
 
 | When | What | Where it runs |
 |---|---|---|
-| 06:00 Brasília (09:00 UTC) | Delete off-target unpublished opportunities, collect the websites (Instagram on Mondays), filter, dedupe, research ≤ 10 leads, enrich recently approved | Vercel cron → `GET /api/cron/scrape-sources` (`vercel.json`) |
+| 06:00 Brasília (09:00 UTC) | Delete off-target unpublished opportunities, refresh the date sentences, collect the websites (Instagram on Mondays), filter, dedupe, research ≤ 10 leads, enrich recently approved | Vercel cron → `GET /api/cron/scrape-sources` (`vercel.json`) |
 | 06:37 New York | Review up to 15 items in *Revisar*: approve / reject / leave for a human, then send a report | Claude scheduled task, using the MCP tools `list_review_queue` and `decide_opportunity` |
 
 The Claude task runs on the **team member's computer** where it was created (it uses the local MCP server). That computer must be on, with the Claude app open. If it isn't, that day's review is skipped. Change or pause it in Claude → Scheduled tasks.

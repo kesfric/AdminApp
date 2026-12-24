@@ -27,15 +27,18 @@ const FIELD_LABELS = {
   level: 'Nível', audience: 'Público-alvo', location: 'Local/formato', cost: 'Custo',
   language: 'Idioma', keywords: 'Palavras-chave', eligibility: 'Elegibilidade',
   process: 'Sobre o processo', applicants: 'Dicas', additionals: 'Informações adicionais', type: 'Tipo',
+  opens_at: 'Abre em', closes_at: 'Fecha em', inscricoes: 'Inscrições',
   status: 'Disponibilidade', qualification_status: 'Qualificação', qualification_reason: 'Motivo da qualificação',
 };
 const RUN_TYPES = {
   discovery: 'Descoberta no Instagram', manual: 'Pesquisa por URL', catalog_review: 'Revisão do catálogo',
   enrichment: 'Enriquecimento de links', web_research: 'Pesquisa de candidatos (sites)',
-  deadline_check: 'Verificação de prazos',
+  deadline_check: 'Verificação de prazos', claude_review: 'Revisão diária do Claude',
 };
+// Execuções que registram o resultado como proposta, e não como post coletado.
+const RUNS_COM_PROPOSTAS = new Set(['catalog_review', 'deadline_check', 'claude_review']);
 const DEADLINE_RESULT_LABELS = {
-  deadline: 'prazo atualizado', rolling: 'inscrições contínuas', closed: 'marcada como inscrições encerradas',
+  deadline: 'prazo atualizado', opening: 'data de abertura encontrada', rolling: 'inscrições contínuas', closed: 'marcada como inscrições encerradas',
   proposal: 'sugestão da IA para revisar', dead_link: 'link quebrado — corrigir manualmente',
   fetch_failed: 'não foi possível abrir a página', unchanged: 'página igual à da última verificação',
   nothing: 'sem prazo novo na página', failed: 'erro ao salvar',
@@ -190,7 +193,7 @@ function DiscoveryDetails({ post }) {
 
 function RunLog({ run, now }) {
   const [eventsOpen, setEventsOpen] = useState(false);
-  const isCatalog = run.run_type === 'catalog_review';
+  const isCatalog = RUNS_COM_PROPOSTAS.has(run.run_type);
   const entries = isCatalog ? (run.proposals || []) : (run.posts || []);
   const status = RESEARCH_RUN_STATUS[run.status] || RESEARCH_RUN_STATUS.running;
   const denominator = Math.max(Number(run.requested_count || 0), Number(run.processed_count || 0), 1);
@@ -259,7 +262,7 @@ function RunLog({ run, now }) {
           const entryStatus = isCatalog
             ? (PROPOSAL_STATUS[entry.status] || PROPOSAL_STATUS.pending)
             : (SENTINEL_STATUS[entry.status] || SENTINEL_STATUS.pending);
-          const title = entry.opportunity?.title || entry.original?.title || (entry.source_type === 'manual' ? 'URL adicionada manualmente' : `@${entry.owner_username || 'instagram'}`);
+          const title = entry.opportunity?.title || entry.original?.title || (isCatalog ? 'Oportunidade removida' : entry.source_type === 'manual' ? 'URL adicionada manualmente' : `@${entry.owner_username || 'instagram'}`);
           const error = entry.error;
           const source = entry.source_url;
           return (
@@ -462,7 +465,7 @@ function QualifiedPostCard({ post, onApprove, onReject, onDismiss, busy, canWrit
   );
 }
 
-export default function Sentinel({ perms, opportunities = [], catalogLoading = false, onCatalogChanged }) {
+export default function Sentinel({ perms, opportunities = [], catalogLoading = false, onCatalogChanged, onCheckPublish }) {
   const [tab, setTab] = useState('review');
   const [posts, setPosts] = useState([]);
   const [postCounts, setPostCounts] = useState({});
@@ -604,6 +607,9 @@ export default function Sentinel({ perms, opportunities = [], catalogLoading = f
   // separadamente pra decidir sobre cada achado do Sentinel.
   const aprovarPost = async (post) => {
     if (!post.opportunity?.id) return;
+    // Confere a linha do catálogo (alguém pode ter corrigido depois da coleta).
+    const doCatalogo = opportunities.find((o) => opportunityId(o) === String(post.opportunity.id))?._raw;
+    if (onCheckPublish && !(await onCheckPublish(doCatalogo || { ...post.extracted, ...post.opportunity }))) return;
     setPostActionBusy(post.id); setNotice(null);
     try {
       // Mesmo raciocínio do botão "Publicar" em Oportunidades/Revisão: se o
@@ -840,7 +846,7 @@ export default function Sentinel({ perms, opportunities = [], catalogLoading = f
       const result = await checkCatalogDeadlines();
       setDeadlineReport(result);
       const c = result.counts || {};
-      const applied = (c.deadline || 0) + (c.rolling || 0) + (c.closed || 0);
+      const applied = (c.deadline || 0) + (c.opening || 0) + (c.rolling || 0) + (c.closed || 0);
       setNotice({ type: 'success', text: result.checked
         ? `${result.checked} verificadas: ${applied} atualizadas automaticamente, ${c.proposal || 0} sugestões para revisar, ${c.dead_link || 0} links quebrados, ${(c.nothing || 0) + (c.unchanged || 0)} sem novidade.`
         : 'Nenhuma oportunidade precisa de verificação agora.' });
@@ -971,7 +977,7 @@ export default function Sentinel({ perms, opportunities = [], catalogLoading = f
                   return (
                     <article className="research-opportunity-row" data-selected={checked} key={id} onClick={() => opportunity.link && toggleOpportunity(id)}>
                       <Checkbox checked={checked} onChange={() => toggleOpportunity(id)} onClick={(event) => event.stopPropagation()} disabled={!opportunity.link} />
-                      <span><strong>{opportunity.titulo}</strong><small>{opportunity.tipo || 'Sem tipo'} · prazo: {opportunity.prazo || 'não informado'}</small></span>
+                      <span><strong>{opportunity.titulo}</strong><small>{opportunity.tipo || 'Sem tipo'} · {opportunity.situacao?.frase || opportunity.prazo || 'sem prazo'}</small></span>
                       <Badge variant={opportunity.link ? availabilityVariant(opportunity) : 'danger'}>{opportunity.link ? availability : 'Sem link'}</Badge>
                     </article>
                   );
